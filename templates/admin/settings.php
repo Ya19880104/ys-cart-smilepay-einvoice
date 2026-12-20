@@ -8,6 +8,8 @@
  * @since   1.0.0
  */
 
+use YangSheep\Ecommerce\Admin\Partials\YSAdminNoticePartial;
+
 defined( 'ABSPATH' ) || exit;
 
 /** @var array<int, array<string, mixed>> $fields */
@@ -31,7 +33,7 @@ $test_url = admin_url( 'admin-post.php' );
 $field_groups = [
 	'api'      => [
 		'title'       => __( 'API 憑證', 'ys-cart-smilepay-einvoice' ),
-		'description' => __( '填入速買配提供的電子發票帳號與驗證碼。正式環境上線前，請先以測試模式完成連線測試。', 'ys-cart-smilepay-einvoice' ),
+		'description' => __( '填入速買配提供的電子發票帳號與驗證碼。正式上線前，請先以測試環境完成連線測試。', 'ys-cart-smilepay-einvoice' ),
 		'fields'      => [ 'grvc', 'verify_key', 'sandbox', 'pos_system_id' ],
 	],
 	'issue'    => [
@@ -128,9 +130,51 @@ $render_field = static function ( array $field ) use ( $settings ): void {
 	</div>
 	<?php
 };
+
+// 執行環境（sandbox 欄位）：並排「正式環境」「測試環境」兩個選項，存值照舊（'1' 測試、'0' 正式），欄位定義不動。
+// 標記同 YS CART 中央欄位元件在一般頁畫的 radio_group（Bootstrap 的 form-check，選項並排），
+// 選到測試環境時選項下方出灰字；一般頁沒有依勾選狀態切換灰字的樣式，所以只輸出目前存的是測試環境時那一句。
+$render_environment = static function ( array $field ) use ( $settings ): void {
+	$value    = isset( $settings['sandbox'] ) ? (string) $settings['sandbox'] : (string) ( $field['default'] ?? '1' );
+	$test     = '1' === $value;
+	$field_id = 'ys-ec-smilepay-sandbox';
+	$options  = [
+		'0' => __( '正式環境', 'ys-cart-smilepay-einvoice' ),
+		'1' => __( '測試環境', 'ys-cart-smilepay-einvoice' ),
+	];
+	?>
+	<div class="ysca-field ys-ec-form-group">
+		<span class="ysca-field__label" id="<?php echo esc_attr( $field_id . '-label' ); ?>"><?php esc_html_e( '執行環境', 'ys-cart-smilepay-einvoice' ); ?></span>
+		<div class="d-flex flex-wrap column-gap-4 row-gap-2" role="radiogroup" aria-labelledby="<?php echo esc_attr( $field_id . '-label' ); ?>" aria-describedby="<?php echo esc_attr( $field_id . '-hint' ); ?>">
+			<?php foreach ( $options as $option_value => $option_label ) : ?>
+				<?php
+				$option_id = $field_id . '-' . $option_value;
+				// 灰字帶 id（選項 id-note），有輸出時測試選項的 input 用 aria-describedby 指它。
+				$note_id = ( '1' === (string) $option_value && $test ) ? $option_id . '-note' : '';
+				?>
+				<div class="form-check">
+					<input type="radio" class="form-check-input" id="<?php echo esc_attr( $option_id ); ?>" name="sandbox" value="<?php echo esc_attr( (string) $option_value ); ?>" <?php checked( $test ? '1' : '0', (string) $option_value ); ?><?php echo '' !== $note_id ? ' aria-describedby="' . esc_attr( $note_id ) . '"' : ''; ?>>
+					<label class="form-check-label" for="<?php echo esc_attr( $option_id ); ?>"><?php echo esc_html( $option_label ); ?></label>
+					<?php if ( '' !== $note_id ) : ?>
+						<div class="form-text ysca-radio-note" id="<?php echo esc_attr( $note_id ); ?>"><?php esc_html_e( '目前為測試環境，不會開立實際發票。', 'ys-cart-smilepay-einvoice' ); ?></div>
+					<?php endif; ?>
+				</div>
+			<?php endforeach; ?>
+		</div>
+		<p class="description ysca-field__hint" id="<?php echo esc_attr( $field_id . '-hint' ); ?>"><?php esc_html_e( '測試環境走 SmilePay 測試端點（api_test/*）；改選正式環境後開立的是真實發票。', 'ys-cart-smilepay-einvoice' ); ?></p>
+	</div>
+	<?php
+};
 ?>
 
-<?php if ( null !== $notice ) : ?>
+<?php if ( null !== $notice && is_callable( [ YSAdminNoticePartial::class, 'render' ] ) ) : ?>
+	<?php YSAdminNoticePartial::render( [
+		'text'        => $notice['message'],
+		'tone'        => 'success' === $notice['type'] ? 'success' : 'danger',
+		'attrs'       => [ 'role' => 'status' ],
+		'class_extra' => 'ysca-notice-spaced',
+	] ); ?>
+<?php elseif ( null !== $notice ) : ?>
 	<?php $notice_class = 'success' === $notice['type'] ? 'notice-success' : 'notice-error'; ?>
 	<div class="notice <?php echo esc_attr( $notice_class ); ?> is-dismissible ysca-notice-spaced" role="status">
 		<p><?php echo esc_html( $notice['message'] ); ?></p>
@@ -183,7 +227,7 @@ $render_field = static function ( array $field ) use ( $settings ): void {
 					<?php esc_html_e( '接入說明', 'ys-cart-smilepay-einvoice' ); ?>
 				</h2>
 				<p class="ysca-section-head__desc">
-					<?php esc_html_e( '請向速買配申請電子發票服務後填入 API 憑證。測試帳號請參閱外掛 README；使用測試憑證時請保持測試模式啟用。', 'ys-cart-smilepay-einvoice' ); ?>
+					<?php esc_html_e( '請向速買配申請電子發票服務後填入 API 憑證。測試帳號請參閱外掛 README；使用測試憑證時，執行環境請選「測試環境」。', 'ys-cart-smilepay-einvoice' ); ?>
 				</p>
 			</div>
 		</div>
@@ -215,9 +259,14 @@ $render_field = static function ( array $field ) use ( $settings ): void {
 			<div class="ysca-form-grid ysca-form-grid--2">
 				<?php
 				foreach ( (array) $group['fields'] as $field_key ) {
-					if ( isset( $field_map[ $field_key ] ) ) {
-						$render_field( $field_map[ $field_key ] );
+					if ( ! isset( $field_map[ $field_key ] ) ) {
+						continue;
 					}
+					if ( 'sandbox' === $field_key ) {
+						$render_environment( $field_map[ $field_key ] );
+						continue;
+					}
+					$render_field( $field_map[ $field_key ] );
 				}
 				?>
 			</div>
@@ -258,6 +307,6 @@ $render_field = static function ( array $field ) use ( $settings ): void {
 		</button>
 	</div>
 	<p class="description">
-		<?php esc_html_e( '測試連線不使用 AJAX；送出後會回到本頁顯示結果。正式環境上線前，請先取消測試模式並重新測試真實憑證。', 'ys-cart-smilepay-einvoice' ); ?>
+		<?php esc_html_e( '測試連線不使用 AJAX；送出後會回到本頁顯示結果。正式上線前，請把執行環境改選「正式環境」，並用正式憑證重新測試。', 'ys-cart-smilepay-einvoice' ); ?>
 	</p>
 </form>

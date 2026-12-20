@@ -3,13 +3,13 @@
  * Plugin Name: YS CART 速買配電子發票
  * Plugin URI: https://github.com/Ya19880104/ys-cart-smilepay-einvoice
  * Description: 速買配（SmilePay / 訊航科技）電子發票整合，作為 YS CART 的 invoice provider。提供 B2C / B2B 發票開立、作廢、查詢、載具、捐贈愛心碼與發票列印。
- * Version: 1.0.7
+ * Version: 1.0.10
  * Author: YANGSHEEP DESIGN
  * Author URI: https://yangsheep.com.tw
  * Text Domain: ys-cart-smilepay-einvoice
  * Domain Path: /languages
  * Requires at least: 6.0
- * Requires PHP: 8.1
+ * Requires PHP: 8.2
  * Requires Plugins: ys-cart
  * License: GPL v2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -28,12 +28,12 @@
 defined( 'ABSPATH' ) || exit;
 
 // 外掛常數
-define( 'YS_SMILEPAY_VERSION', '1.0.7' );
+define( 'YS_SMILEPAY_VERSION', '1.0.10' );
 define( 'YS_SMILEPAY_FILE', __FILE__ );
 define( 'YS_SMILEPAY_DIR', plugin_dir_path( __FILE__ ) );
 define( 'YS_SMILEPAY_URL', plugin_dir_url( __FILE__ ) );
 define( 'YS_SMILEPAY_BASENAME', plugin_basename( __FILE__ ) );
-define( 'YS_SMILEPAY_MIN_YS_CART_VERSION', '2.51.0' );
+define( 'YS_SMILEPAY_MIN_YS_CART_VERSION', '2.60.0' );
 
 // PSR-4 手寫 autoloader（不依賴 composer）
 $ys_smilepay_vendor = YS_SMILEPAY_DIR . 'vendor/autoload.php';

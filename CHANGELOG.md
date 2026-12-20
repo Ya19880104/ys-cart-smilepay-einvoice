@@ -13,6 +13,45 @@
 - v1.1：EPSON IP 列印（特殊版型 + 印表機 IP）
 - v1.1：註銷發票（types=Void）
 
+## [1.0.10] - 2026-12-20
+
+1.0.8、1.0.9 沒有在 GitHub 發布，那兩版的變更也包含在這一版（見下方 1.0.8、1.0.9 段）。
+
+### Changed
+
+- 速買配設定頁的「測試模式」開關改成「執行環境」，兩個選項「正式環境」「測試環境」（搭配 YS CART 3.x 時並排，2.x 上下排列）。存的是測試環境時，選項下方灰字寫「目前為測試環境，不會開立實際發票。」。存的值不變（測試 `1`、正式 `0`），已存的設定照舊。
+- 儲存設定時，執行環境只有 `1` 存成測試環境，`0`、沒送或其他值都存成正式環境。
+- 設定頁與 README 提到「測試模式」的說明改成「執行環境」的說法。
+
+### Fixed
+
+- 儲存設定時，YS CART 沒有寫入速買配的啟用狀態，設定頁改顯示錯誤提示「設定未完整儲存，請重新整理後再試」，不再顯示已儲存；這時外掛自己的啟用開關也不會先改掉。舊版 YS CART 的啟用狀態寫入沒有回傳結果時，照舊顯示已儲存。
+- 搭配有中央提示元件的 YS CART 時，設定頁的儲存結果改用 YS CART 的提示樣式；較舊的 YS CART 照舊用 WordPress 的提示框。
+
+## [1.0.9] - 2026-09-13
+
+### Changed
+
+- Sync the bundled YS Plugin Hub Client to 2.0.7 and replace its retired Ajax
+  marketplace transport with the reviewed REST controller and route set.
+- Require PHP 8.2 or later in plugin metadata. Invoice, settings, database, and
+  provider behavior remain unchanged from 1.0.8.
+
+## [1.0.8] - 2026-09-10
+
+### Fixed
+
+- Implement Core 2.60 exact-effect invoice delivery so paid-order events no
+  longer stop at the invoice consumer when SmilePay is active.
+- Read SmilePay settings and the current pending/issued invoice through the
+  supplied fenced database session. HTTP failures after dispatch remain
+  indeterminate, preventing an automatic retry from opening or voiding the
+  same invoice twice.
+
+### Changed
+
+- Require YS CART 2.60.0 or later for the exact invoice-provider contract.
+
 ## [1.0.7] - 2026-07-28
 
 ### Fixed

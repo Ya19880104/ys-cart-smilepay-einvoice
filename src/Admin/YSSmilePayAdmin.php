@@ -33,6 +33,7 @@ namespace YangSheep\SmilePayEInvoice\Admin;
 defined( 'ABSPATH' ) || exit;
 
 use YangSheep\Ecommerce\Admin\YSAdminApp;
+use YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState;
 use YangSheep\Ecommerce\Utils\YSCrypto;
 use YangSheep\SmilePayEInvoice\Api\YSSmilePayApiClient;
 use YangSheep\SmilePayEInvoice\Providers\YSSmilePayInvoiceProvider;
@@ -116,7 +117,7 @@ final class YSSmilePayAdmin {
 	 * 處理「儲存設定」POST。
 	 *
 	 * 嚴格流程：cap → nonce → 依 fields 迴圈 sanitize → password 留空保留原值
-	 * → update_option → PRG redirect 帶 ?ys_ec_smilepay_saved=1。
+	 * → update_option → 檢查核心啟用狀態的寫入結果 → 依結果導回設定頁。
 	 */
 	public static function handle_save(): void {
 		if ( ! current_user_can( self::CAP ) ) {
@@ -138,16 +139,18 @@ final class YSSmilePayAdmin {
 
 		update_option( self::OPTION_SETTINGS, self::prepare_settings_for_storage( $sanitized ), true );
 
-		// 獨立的啟用 toggle option
+		// 核心拒寫時，避免舊版相容開關提早反映這次的切換。
 		$enabled = ! empty( $raw[ self::OPTION_ENABLED ] ) ? '1' : '0';
-		update_option( self::OPTION_ENABLED, $enabled, true );
-		self::sync_provider_lifecycle( '1' === $enabled );
+		$saved   = self::sync_provider_lifecycle( '1' === $enabled );
+		if ( $saved ) {
+			update_option( self::OPTION_ENABLED, $enabled, true );
+		}
 
 		// PRG redirect
 		$redirect = add_query_arg(
 			[
-				'page'                 => self::MENU_SLUG,
-				'ys_ec_smilepay_saved' => '1',
+				'page' => self::MENU_SLUG,
+				( $saved ? 'ys_ec_smilepay_saved' : 'ys_ec_smilepay_save_failed' ) => '1',
 			],
 			admin_url( 'admin.php' )
 		);
@@ -265,12 +268,13 @@ final class YSSmilePayAdmin {
 		return '1' === (string) get_option( self::OPTION_ENABLED, '0' );
 	}
 
-	private static function sync_provider_lifecycle( bool $enabled ): void {
-		if ( ! class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' ) ) {
-			return;
+	private static function sync_provider_lifecycle( bool $enabled ): bool {
+		if ( ! is_callable( [ YSProviderLifecycleState::class, 'set_provider_enabled' ] ) ) {
+			return true;
 		}
 
-		\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::set_provider_enabled( 'ys_smilepay', $enabled, YSSmilePayPlugin::manifest() );
+		// 舊核心的 void 或 null 沿用原先儲存行為。
+		return false !== YSProviderLifecycleState::set_provider_enabled( 'ys_smilepay', $enabled, YSSmilePayPlugin::manifest() );
 	}
 
 	/**
@@ -439,6 +443,11 @@ final class YSSmilePayAdmin {
 
 			switch ( $type ) {
 				case 'toggle':
+					// 執行環境（sandbox）只有字串 '1' 才是測試環境：選正式環境會送 '0'；前後帶空白、陣列或別的字都存正式環境。
+					if ( 'sandbox' === $key ) {
+						$sanitized[ $key ] = is_string( $val ) && '1' === $val ? '1' : '0';
+						break;
+					}
 					$sanitized[ $key ] = ! empty( $val ) ? '1' : '0';
 					break;
 
@@ -581,6 +590,13 @@ final class YSSmilePayAdmin {
 	 */
 	private static function resolve_notice(): ?array {
 		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- 只讀 query string 做 UI notice，無副作用
+		if ( '1' === ( $_GET['ys_ec_smilepay_save_failed'] ?? '' ) ) {
+			return [
+				'type'    => 'error',
+				'message' => __( '設定未完整儲存，請重新整理後再試', 'ys-cart-smilepay-einvoice' ),
+			];
+		}
+
 		if ( ! empty( $_GET['ys_ec_smilepay_saved'] ) ) {
 			return [
 				'type'    => 'success',

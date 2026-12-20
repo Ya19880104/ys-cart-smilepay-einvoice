@@ -97,6 +97,19 @@ final class YSSmilePayApiClient {
 	}
 
 	/**
+	 * Send an issue request while preserving whether the external effect began.
+	 *
+	 * @return array{dispatch_outcome:string,response?:YSSmilePayApiResponse}
+	 */
+	public function issue_effect_exact( array $payload ): array {
+		$payload['Grvc']       = $this->grvc;
+		$payload['Verify_key'] = $this->verify_key;
+
+		$url = $this->sandbox ? self::API_ISSUE_TEST : self::API_ISSUE_PROD;
+		return $this->http_post_effect_exact( $url, $payload, 'issue' );
+	}
+
+	/**
 	 * 作廢發票（types=Cancel）
 	 *
 	 * @param string $invoice_number 發票號碼（10 碼）
@@ -123,6 +136,31 @@ final class YSSmilePayApiClient {
 
 		$url = $this->sandbox ? self::API_MODIFY_TEST : self::API_MODIFY_PROD;
 		return $this->http_post( $url, $payload, 'void' );
+	}
+
+	/**
+	 * Send a void request while preserving whether the external effect began.
+	 *
+	 * @return array{dispatch_outcome:string,response?:YSSmilePayApiResponse}
+	 */
+	public function void_effect_exact(
+		string $invoice_number,
+		string $invoice_date,
+		string $cancel_reason,
+		string $remark = ''
+	): array {
+		$payload = [
+			'Grvc'           => $this->grvc,
+			'Verify_key'     => $this->verify_key,
+			'types'          => 'Cancel',
+			'InvoiceNumber'  => $invoice_number,
+			'InvoiceDate'    => $invoice_date,
+			'CancelReason'   => $this->truncate( $cancel_reason, 20 ),
+			'Remark'         => $this->truncate( $remark, 200 ),
+		];
+
+		$url = $this->sandbox ? self::API_MODIFY_TEST : self::API_MODIFY_PROD;
+		return $this->http_post_effect_exact( $url, $payload, 'void' );
 	}
 
 	/**
@@ -379,6 +417,71 @@ final class YSSmilePayApiClient {
 		$this->log_response( $op_label, $result );
 
 		return $result;
+	}
+
+	/**
+	 * Exact-effect HTTP boundary. Once wp_remote_post() is entered, every
+	 * transport or parse failure is indeterminate because SmilePay may already
+	 * have accepted the request.
+	 *
+	 * @param array<string, string|int> $payload
+	 * @return array{dispatch_outcome:string,response?:YSSmilePayApiResponse}
+	 */
+	private function http_post_effect_exact( string $url, array $payload, string $op_label ): array {
+		try {
+			$this->log_request( $op_label, $url, $payload );
+		} catch ( \Throwable $error ) {
+			unset( $error );
+			return [ 'dispatch_outcome' => 'not_attempted' ];
+		}
+
+		try {
+			$response = wp_remote_post(
+				$url,
+				[
+					'timeout'   => self::HTTP_TIMEOUT,
+					'sslverify' => true,
+					'body'      => $payload,
+					'headers'   => [ 'Accept' => 'application/xml, text/xml' ],
+					'user-agent' => 'YS CART SmilePay Provider/' . ( defined( 'YS_SMILEPAY_VERSION' ) ? YS_SMILEPAY_VERSION : '1.0.1' ),
+				]
+			);
+		} catch ( \Throwable $error ) {
+			unset( $error );
+			return [ 'dispatch_outcome' => 'indeterminate_after_dispatch' ];
+		}
+
+		if ( is_wp_error( $response )
+			|| 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
+			return [ 'dispatch_outcome' => 'indeterminate_after_dispatch' ];
+		}
+		$body = (string) wp_remote_retrieve_body( $response );
+		if ( '' === trim( $body ) ) {
+			return [ 'dispatch_outcome' => 'indeterminate_after_dispatch' ];
+		}
+
+		$previous = libxml_use_internal_errors( true );
+		try {
+			$xml = simplexml_load_string( $body );
+		} catch ( \Throwable $error ) {
+			unset( $error );
+			$xml = null;
+		} finally {
+			libxml_clear_errors();
+			libxml_use_internal_errors( $previous );
+		}
+		if ( false === $xml || null === $xml ) {
+			return [ 'dispatch_outcome' => 'indeterminate_after_dispatch' ];
+		}
+		$result = YSSmilePayApiResponse::from_xml( $xml );
+		if ( '' === $result->status() ) {
+			return [ 'dispatch_outcome' => 'indeterminate_after_dispatch' ];
+		}
+		$this->log_response( $op_label, $result );
+		return [
+			'dispatch_outcome' => 'confirmed',
+			'response'         => $result,
+		];
 	}
 
 	/**

@@ -40,13 +40,15 @@ namespace YangSheep\SmilePayEInvoice\Providers;
 defined( 'ABSPATH' ) || exit;
 
 use YangSheep\Ecommerce\Invoice\YSInvoiceProviderInterface;
+use YangSheep\Ecommerce\Invoice\YSInvoiceExactEffectProviderInterface;
 use YangSheep\Ecommerce\Models\YSInvoice;
+use YangSheep\Ecommerce\Services\Checkout\YSCheckoutTransactionFence;
 use YangSheep\Ecommerce\Utils\YSCrypto;
 use YangSheep\SmilePayEInvoice\Api\YSSmilePayApiClient;
 use YangSheep\SmilePayEInvoice\Api\YSSmilePayApiResponse;
 use YangSheep\SmilePayEInvoice\Support\YSSmilePayErrorCodes;
 
-class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface {
+class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface, YSInvoiceExactEffectProviderInterface {
 
 	/** Provider ID */
 	public const ID = 'smilepay';
@@ -56,6 +58,14 @@ class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface {
 
 	/** Enabled toggle option key */
 	public const OPTION_ENABLED = 'ys_ec_smilepay_enabled';
+
+	/** Settings needed by the exact-effect path without ambient option reads. */
+	private const EXACT_SETTINGS_DEFAULTS = [
+		'grvc' => '',
+		'verify_key' => '',
+		'sandbox' => '1',
+		'pos_system_id' => 'YSCART',
+	];
 
 	/**
 	 * 取得 provider 唯一識別碼
@@ -252,6 +262,47 @@ class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface {
 		return $this->normalize_issue_response( $response );
 	}
 
+	/** @return array<string,mixed> */
+	public function issue_invoice_effect_exact(
+		array $invoice_data,
+		object $db,
+		array $session_fence
+	): array {
+		$order_id = $invoice_data['order_id'] ?? null;
+		$items = $invoice_data['items'] ?? null;
+		if ( ! is_int( $order_id ) || $order_id <= 0 || ! is_array( $items )
+			|| ! array_is_list( $items ) || [] === $items || count( $items ) > 1000 ) {
+			return $this->exact_not_attempted();
+		}
+		$tables = $this->exact_effect_tables( $db, $session_fence );
+		if ( false === $tables || ! YSCheckoutTransactionFence::session_matches( $db, $session_fence ) ) {
+			return $this->exact_not_attempted();
+		}
+		$config = $this->exact_effect_config( $db, $session_fence, $tables['options'] );
+		$pending = $this->exact_effect_read_one(
+			$db,
+			$session_fence,
+			$tables['invoices'],
+			[ 'order_id' => $order_id, 'provider' => self::ID, 'status' => 'pending' ]
+		);
+		$pending_id = is_object( $pending ) ? $this->exact_positive_id( $pending->id ?? null ) : null;
+		if ( false === $config || null === $pending_id
+			|| $order_id !== $this->exact_positive_id( $pending->order_id ?? null )
+			|| ! hash_equals( self::ID, (string) ( $pending->provider ?? '' ) )
+			|| 'pending' !== (string) ( $pending->status ?? '' ) ) {
+			return $this->exact_not_attempted();
+		}
+		try {
+			$payload = $this->build_payload( $invoice_data, $config['settings'], $pending_id );
+		} catch ( \Throwable $error ) {
+			unset( $error );
+			return $this->exact_not_attempted();
+		}
+		return $this->call_exact_effect_client(
+			$config['client'], 'issue_effect_exact', [ $payload ], $db, $session_fence
+		);
+	}
+
 	/**
 	 * 作廢發票
 	 *
@@ -301,6 +352,45 @@ class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface {
 			'raw'     => $response->to_array(),
 			'error'   => YSSmilePayErrorCodes::translate( $response->status(), $response->desc() ),
 		];
+	}
+
+	/** @return array<string,mixed> */
+	public function void_invoice_effect_exact(
+		string $invoice_number,
+		string $reason,
+		object $db,
+		array $session_fence
+	): array {
+		$invoice_number = trim( $invoice_number );
+		if ( '' === $invoice_number || strlen( $invoice_number ) > 20 || strlen( $reason ) > 65535 ) {
+			return $this->exact_not_attempted();
+		}
+		$tables = $this->exact_effect_tables( $db, $session_fence );
+		if ( false === $tables || ! YSCheckoutTransactionFence::session_matches( $db, $session_fence ) ) {
+			return $this->exact_not_attempted();
+		}
+		$config = $this->exact_effect_config( $db, $session_fence, $tables['options'] );
+		$invoice = $this->exact_effect_read_one(
+			$db,
+			$session_fence,
+			$tables['invoices'],
+			[ 'invoice_number' => $invoice_number, 'provider' => self::ID ]
+		);
+		$issued_at = is_object( $invoice ) ? ( $invoice->issued_at ?? null ) : null;
+		if ( false === $config || ! is_string( $issued_at ) || '' === trim( $issued_at )
+			|| ! hash_equals( $invoice_number, (string) ( $invoice->invoice_number ?? '' ) )
+			|| ! hash_equals( self::ID, (string) ( $invoice->provider ?? '' ) ) ) {
+			return $this->exact_not_attempted();
+		}
+		$invoice_date = str_replace( '-', '/', substr( trim( $issued_at ), 0, 10 ) );
+		if ( 1 !== preg_match( '#^[0-9]{4}/[0-9]{2}/[0-9]{2}$#D', $invoice_date ) ) {
+			return $this->exact_not_attempted();
+		}
+		$cancel_reason = '' !== trim( $reason ) ? $reason : '商家後台操作作廢';
+		return $this->call_exact_effect_client(
+			$config['client'], 'void_effect_exact',
+			[ $invoice_number, $invoice_date, $cancel_reason ], $db, $session_fence
+		);
 	}
 
 	/**
@@ -642,8 +732,12 @@ class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface {
 	 * @param array<string, mixed> $invoice_data
 	 * @return array<string, string|int>
 	 */
-	private function build_payload( array $invoice_data ): array {
-		$settings = $this->get_settings();
+	private function build_payload(
+		array $invoice_data,
+		?array $settings = null,
+		?int $pending_invoice_id = null
+	): array {
+		$settings ??= $this->get_settings();
 
 		$is_company   = 'company' === ( $invoice_data['buyer_type'] ?? 'personal' );
 		$buyer_tax_id = trim( (string) ( $invoice_data['buyer_tax_id'] ?? '' ) );
@@ -683,7 +777,7 @@ class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface {
 			'AllAmount'     => (string) $total_amount,
 			// ── 識別 / 追溯 ──
 			'orderid'       => $this->truncate( (string) ( $invoice_data['order_number'] ?? $invoice_data['order_id'] ?? '' ), 30 ),
-			'data_id'       => $this->build_data_id( $invoice_data ),
+			'data_id'       => $this->build_data_id( $invoice_data, $pending_invoice_id ),
 			// SmilePay PosSystemID 規範：20 字元（英文/數字）。任何非英數字字元（如 - _ . 中文）會觸發 -10073。
 			'PosSystemID'   => $this->truncate( preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $settings['pos_system_id'] ?? 'YSCART' ) ), 20 ),
 			// ── 買受人聯絡（共用） ──
@@ -763,13 +857,15 @@ class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface {
 	 *
 	 * @param array<string, mixed> $invoice_data
 	 */
-	private function build_data_id( array $invoice_data ): string {
+	private function build_data_id( array $invoice_data, ?int $pending_invoice_id = null ): string {
 		$order_id = (int) ( $invoice_data['order_id'] ?? 0 );
 		if ( $order_id <= 0 ) {
 			return $this->truncate( 'YSCART-' . wp_generate_uuid4(), 50 );
 		}
 
-		$invoice_id = $this->find_current_pending_invoice_id( $order_id );
+		$invoice_id = null !== $pending_invoice_id
+			? $pending_invoice_id
+			: $this->find_current_pending_invoice_id( $order_id );
 		if ( $invoice_id > 0 ) {
 			return $this->truncate( sprintf( 'YSCART-%d-%d', $order_id, $invoice_id ), 50 );
 		}
@@ -979,6 +1075,185 @@ class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface {
 			'raw'            => $response->to_array(),
 			'error'          => YSSmilePayErrorCodes::translate( $response->status(), $response->desc() ),
 		];
+	}
+
+	/** @return array{options:string,invoices:string}|false */
+	private function exact_effect_tables( object $db, array $session_fence ): array|false {
+		$prefix = $session_fence['table_prefix'] ?? null;
+		$consumer = $session_fence['consumer_tables'] ?? null;
+		if ( ! is_string( $prefix ) || '' === $prefix || ! is_array( $consumer )
+			|| ! property_exists( $db, 'prefix' ) || $db->prefix !== $prefix
+			|| ! defined( 'YS_ECOMMERCE_TABLE_PREFIX' )
+			|| null === YSCheckoutTransactionFence::values( $session_fence ) ) {
+			return false;
+		}
+		$options = $prefix . 'options';
+		$invoices = $prefix . YS_ECOMMERCE_TABLE_PREFIX . 'invoices';
+		if ( ( $consumer['options'] ?? null ) !== $options
+			|| ( $consumer['invoices'] ?? null ) !== $invoices
+			|| ! $this->exact_identifier( $options ) || ! $this->exact_identifier( $invoices ) ) {
+			return false;
+		}
+		return [ 'options' => $options, 'invoices' => $invoices ];
+	}
+
+	private function exact_identifier( string $identifier ): bool {
+		return 1 === preg_match( '/^[A-Za-z0-9_]{1,64}$/D', $identifier );
+	}
+
+	/** @return array{client:YSSmilePayApiClient,settings:array<string,mixed>}|false */
+	private function exact_effect_config(
+		object $db,
+		array $session_fence,
+		string $options_table
+	): array|false {
+		$row = $this->exact_effect_read_one(
+			$db, $session_fence, $options_table, [ 'option_name' => self::OPTION_SETTINGS ]
+		);
+		$raw = is_object( $row ) ? ( $row->option_value ?? null ) : null;
+		if ( ! is_string( $raw ) || '' === $raw || strlen( $raw ) > 65535 ) {
+			return false;
+		}
+		try {
+			$stored = @unserialize( $raw, [ 'allowed_classes' => false ] );
+		} catch ( \Throwable $error ) {
+			unset( $error );
+			return false;
+		}
+		if ( ! is_array( $stored ) || ! $this->exact_plain_array_tree( $stored ) ) {
+			return false;
+		}
+		$settings = array_merge( self::EXACT_SETTINGS_DEFAULTS, $stored );
+		foreach ( [ 'grvc', 'verify_key', 'sandbox', 'pos_system_id' ] as $key ) {
+			if ( ! is_string( $settings[ $key ] ?? null ) ) {
+				return false;
+			}
+		}
+		$grvc = trim( $settings['grvc'] );
+		$verify_key = trim( $this->decrypt_verify_key( $settings['verify_key'] ) );
+		if ( '' === $grvc || '' === $verify_key || strlen( $grvc ) > 255
+			|| strlen( $verify_key ) > 4096 || ! in_array( $settings['sandbox'], [ '0', '1' ], true )
+			|| strlen( $settings['pos_system_id'] ) > 255 ) {
+			return false;
+		}
+		$settings['grvc'] = $grvc;
+		$settings['verify_key'] = $verify_key;
+		return [
+			'client' => new YSSmilePayApiClient( $grvc, $verify_key, '1' === $settings['sandbox'] ),
+			'settings' => $settings,
+		];
+	}
+
+	private function exact_effect_read_one(
+		object $db,
+		array $session_fence,
+		string $table,
+		array $where
+	): object|false|null {
+		try {
+			$row = YSCheckoutTransactionFence::read_one( $db, $table, $where, $session_fence );
+		} catch ( \Throwable $error ) {
+			unset( $error );
+			return false;
+		}
+		return YSCheckoutTransactionFence::session_matches( $db, $session_fence )
+			? ( is_object( $row ) ? $row : null )
+			: false;
+	}
+
+	private function exact_plain_array_tree( array $value, int $depth = 0 ): bool {
+		if ( $depth > 16 ) {
+			return false;
+		}
+		foreach ( $value as $key => $item ) {
+			if ( ! is_int( $key ) && ! is_string( $key ) ) {
+				return false;
+			}
+			if ( is_array( $item ) ) {
+				if ( ! $this->exact_plain_array_tree( $item, $depth + 1 ) ) {
+					return false;
+				}
+				continue;
+			}
+			if ( ! is_null( $item ) && ! is_bool( $item ) && ! is_int( $item )
+				&& ! is_float( $item ) && ! is_string( $item ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private function exact_positive_id( mixed $value ): ?int {
+		if ( is_int( $value ) ) {
+			return $value > 0 ? $value : null;
+		}
+		if ( is_string( $value ) && 1 === preg_match( '/^[1-9][0-9]*$/D', $value ) ) {
+			$id = (int) $value;
+			return $id > 0 ? $id : null;
+		}
+		return null;
+	}
+
+	/** @return array{dispatch_outcome:string} */
+	private function exact_not_attempted(): array {
+		return [ 'dispatch_outcome' => YSInvoiceExactEffectProviderInterface::DISPATCH_NOT_ATTEMPTED ];
+	}
+
+	/** @return array{dispatch_outcome:string} */
+	private function exact_indeterminate(): array {
+		return [ 'dispatch_outcome' => YSInvoiceExactEffectProviderInterface::DISPATCH_INDETERMINATE ];
+	}
+
+	/** @param list<mixed> $args @return array<string,mixed> */
+	private function call_exact_effect_client(
+		YSSmilePayApiClient $client,
+		string $method,
+		array $args,
+		object $db,
+		array $session_fence
+	): array {
+		if ( ! in_array( $method, [ 'issue_effect_exact', 'void_effect_exact' ], true )
+			|| ! YSCheckoutTransactionFence::session_matches( $db, $session_fence ) ) {
+			return $this->exact_not_attempted();
+		}
+		try {
+			$envelope = $client->{$method}( ...$args );
+		} catch ( \Throwable $error ) {
+			unset( $error );
+			return $this->exact_indeterminate();
+		}
+		$outcome = is_array( $envelope ) ? ( $envelope['dispatch_outcome'] ?? null ) : null;
+		if ( YSInvoiceExactEffectProviderInterface::DISPATCH_NOT_ATTEMPTED === $outcome
+			&& [ 'dispatch_outcome' ] === array_keys( $envelope ) ) {
+			return $this->exact_not_attempted();
+		}
+		if ( ! YSCheckoutTransactionFence::session_matches( $db, $session_fence )
+			|| YSInvoiceExactEffectProviderInterface::DISPATCH_INDETERMINATE === $outcome ) {
+			return $this->exact_indeterminate();
+		}
+		$response = $envelope['response'] ?? null;
+		if ( YSInvoiceExactEffectProviderInterface::DISPATCH_CONFIRMED !== $outcome
+			|| ! $response instanceof YSSmilePayApiResponse ) {
+			return $this->exact_indeterminate();
+		}
+		$result = 'issue_effect_exact' === $method
+			? $this->normalize_issue_response( $response )
+			: $this->normalize_void_response( $response );
+		return [
+			'dispatch_outcome' => YSInvoiceExactEffectProviderInterface::DISPATCH_CONFIRMED,
+			'result' => $result,
+		];
+	}
+
+	/** @return array{success:bool,raw:array,error:?string} */
+	private function normalize_void_response( YSSmilePayApiResponse $response ): array {
+		return $response->success()
+			? [ 'success' => true, 'raw' => $response->to_array(), 'error' => null ]
+			: [
+				'success' => false,
+				'raw' => $response->to_array(),
+				'error' => YSSmilePayErrorCodes::translate( $response->status(), $response->desc() ),
+			];
 	}
 
 	/**

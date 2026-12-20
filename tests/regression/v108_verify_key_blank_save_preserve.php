@@ -2,7 +2,7 @@
 /**
  * Regression: 空白儲存不得清掉「解不開」的 verify_key、引導提示須持續（v1.0.6）。
  *
- * CODEX P2：v1.0.5 fail-closed 後，使用者進設定頁但未重填即按儲存時，
+ * 審查發現：v1.0.5 fail-closed 後，使用者進設定頁但未重填即按儲存時，
  * password 欄位 retain-on-empty 會用「解密後的空字串」覆寫 raw 加密 blob →
  * verify_key_needs_reentry() 不再成立 → 引導提示靜默消失，使用者陷入
  * 「provider 不可用但無提示」。

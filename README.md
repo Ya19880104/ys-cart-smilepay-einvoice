@@ -2,6 +2,8 @@
 
 > 速買配（SmilePay / 訊航科技）電子發票整合，作為 YS CART 主外掛的 invoice provider。
 
+**v1.0.10 | Bundled YS Plugin Hub Client 2.0.7**
+
 ## 簡介
 
 本外掛把速買配（SmilePay）的電子發票系統接到 YS CART，讓商家可以：
@@ -16,8 +18,8 @@
 ## 需求
 
 - WordPress 6.0+
-- PHP 8.1+
-- **YS CART 主外掛 2.51.0+**（包含 provider lifecycle 與 ADR-053 invoice provider 多型化列印 URL 介面）
+- PHP 8.2+
+- **YS CART 主外掛 2.60.0+**（包含 provider lifecycle、發票列印代理與精確效果派送介面）
 
 ## 安裝
 
@@ -40,7 +42,7 @@
 |------|------|
 | 電子發票帳號（Grvc）| 由速買配後台「Email/API 設定」取得，e.g. `SEI1000034`（試用值） |
 | 驗證碼（Verify_key）| 由速買配後台取得，**請妥善保管，視為密碼** |
-| 測試模式 | 預設啟用，會走 `api_test/*` 端點不產生真實發票 |
+| 執行環境 | 「正式環境」或「測試環境」，預設測試環境；測試環境走 `api_test/*` 端點，不產生真實發票 |
 | 自動開立時機 | `關閉` / `訂單轉處理中` / `訂單轉已完成` |
 | 載具開關 | 可逐項啟用 / 關閉手機條碼、自然人憑證、速買配會員載具、捐贈 |
 | POS System ID | 用來在速買配後台辨識不同站台的來源，預設 `YS-CART` |

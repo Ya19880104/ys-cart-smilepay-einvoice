@@ -4,7 +4,7 @@
  *
  * Assertion 目的：HPOS（High-Performance Order Storage）相容性檢查。
  *
- * 規則（CLAUDE.md / dev_cautions.md）：
+ * 規則（專案開發規範）：
  *   - 禁止 get_post_meta() / update_post_meta() / delete_post_meta() 對 order_id 操作。
  *   - 必須走 $order->get_meta() / $order->update_meta_data() / $order->save()。
  *

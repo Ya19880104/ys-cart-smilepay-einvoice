@@ -82,7 +82,7 @@ v101_check(
 
 v101_check(
 	'SmilePay data_id includes pending invoice row id so reissue after void can succeed',
-	false !== strpos( $provider, "'data_id'       => \$this->build_data_id( \$invoice_data )" )
+	false !== strpos( $provider, "'data_id'       => \$this->build_data_id( \$invoice_data" )
 		&& false !== strpos( $provider, 'function build_data_id' )
 		&& false !== strpos( $provider, 'function find_current_pending_invoice_id' )
 		&& false !== strpos( $provider, "YSCART-%d-%d" )
