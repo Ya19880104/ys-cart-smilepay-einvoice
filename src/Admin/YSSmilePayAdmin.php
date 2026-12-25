@@ -22,7 +22,8 @@
  *   - enable_donate           ('1'/'0') 捐贈愛心碼
  *   - pos_system_id           (string)  POS System ID（速買配後台識別來源）
  *
- * 啟用 toggle：option `ys_ec_smilepay_enabled` ('1'/'0')。
+ * 啟用開關存在 YS CART 的供應商設定，和電子發票供應商頁是同一個。儲存時也照舊寫 option `ys_ec_smilepay_enabled`，
+ * 只給換回 1.0.10 以前的版本時用，本版不拿它判斷。
  *
  * @package YangSheep\SmilePayEInvoice\Admin
  * @since   1.0.0
@@ -32,11 +33,14 @@ namespace YangSheep\SmilePayEInvoice\Admin;
 
 defined( 'ABSPATH' ) || exit;
 
+use YangSheep\Ecommerce\Admin\Partials\YSAdminNoticePartial;
 use YangSheep\Ecommerce\Admin\YSAdminApp;
+use YangSheep\Ecommerce\Admin\YSProviderAdmin;
 use YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState;
 use YangSheep\Ecommerce\Utils\YSCrypto;
 use YangSheep\SmilePayEInvoice\Api\YSSmilePayApiClient;
 use YangSheep\SmilePayEInvoice\Providers\YSSmilePayInvoiceProvider;
+use YangSheep\SmilePayEInvoice\Support\YSSmilePayUpdateCutover;
 use YangSheep\SmilePayEInvoice\YSSmilePayPlugin;
 
 /**
@@ -53,7 +57,7 @@ final class YSSmilePayAdmin {
 	/** 設定 option key。 */
 	public const OPTION_SETTINGS = 'ys_ec_smilepay_settings';
 
-	/** 啟用 toggle option key。 */
+	/** 設定頁啟用開關的欄位名稱，也是 1.0.10 以前另外存的那一份開關。 */
 	public const OPTION_ENABLED = 'ys_ec_smilepay_enabled';
 
 	/** Nonce action（同時用於儲存與測試連線）。 */
@@ -70,6 +74,9 @@ final class YSSmilePayAdmin {
 
 	/** Capability。 */
 	public const CAP = 'manage_options';
+
+	/** 關閉速買配並存檔後，導到 YS CART 供應商頁時帶的參數。 */
+	private const DISABLED_NOTICE_ARG = 'ys_ec_smilepay_disabled';
 
 	/**
 	 * 註冊 admin-post 處理器（儲存設定 + 測試連線）。
@@ -97,7 +104,10 @@ final class YSSmilePayAdmin {
 		$provider = self::resolve_provider();
 		$fields   = self::resolve_settings_fields( $provider );
 		$settings = self::resolve_settings( $provider );
-		$enabled  = self::is_provider_enabled();
+		$enabled  = YSSmilePayPlugin::is_enabled();
+
+		$enabled_hint = self::enabled_hint( $enabled );
+		$field_errors = self::field_errors( $provider, $enabled );
 
 		// 解析 PRG redirect 帶回的 notice
 		$notice = self::resolve_notice();
@@ -144,13 +154,22 @@ final class YSSmilePayAdmin {
 		$saved   = self::sync_provider_lifecycle( '1' === $enabled );
 		if ( $saved ) {
 			update_option( self::OPTION_ENABLED, $enabled, true );
+			YSSmilePayUpdateCutover::forget_turned_off();
+		}
+
+		$page       = self::MENU_SLUG;
+		$notice_key = $saved ? 'ys_ec_smilepay_saved' : 'ys_ec_smilepay_save_failed';
+		if ( $saved && '1' !== $enabled ) {
+			// YS CART 只替啟用中的供應商註冊設定頁，關閉後導回設定頁會是「沒有存取權限」。
+			$page       = self::providers_page();
+			$notice_key = self::DISABLED_NOTICE_ARG;
 		}
 
 		// PRG redirect
 		$redirect = add_query_arg(
 			[
-				'page' => self::MENU_SLUG,
-				( $saved ? 'ys_ec_smilepay_saved' : 'ys_ec_smilepay_save_failed' ) => '1',
+				'page'      => $page,
+				$notice_key => '1',
 			],
 			admin_url( 'admin.php' )
 		);
@@ -260,12 +279,64 @@ final class YSSmilePayAdmin {
 		return new YSSmilePayInvoiceProvider();
 	}
 
-	private static function is_provider_enabled(): bool {
-		if ( class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' ) ) {
-			return \YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::is_provider_enabled( 'ys_smilepay', YSSmilePayPlugin::manifest() );
+	/** 列出電子發票供應商的 YS CART 頁面；較早的版本和金物流放在同一頁。 */
+	private static function providers_page(): string {
+		return method_exists( YSProviderAdmin::class, 'render_invoice' ) ? 'ys-ec-invoice-providers' : 'ys-ec-providers';
+	}
+
+	/** 啟用開關的說明：現在是開還是關，和哪一頁是同一個開關；更新時被改成停用的說明原因。 */
+	private static function enabled_hint( bool $enabled ): string {
+		$turned_off = YSSmilePayUpdateCutover::turned_off_note();
+		if ( '' !== $turned_off ) {
+			return $turned_off;
 		}
 
-		return '1' === (string) get_option( self::OPTION_ENABLED, '0' );
+		$page = 'ys-ec-invoice-providers' === self::providers_page()
+			? __( '電子發票供應商', 'ys-cart-smilepay-einvoice' )
+			: __( '供應商管理', 'ys-cart-smilepay-einvoice' );
+
+		return $enabled
+			/* translators: %s: YS CART 供應商頁的名稱。 */
+			? sprintf( __( '目前已啟用，和「%s」頁是同一個開關。', 'ys-cart-smilepay-einvoice' ), $page )
+			/* translators: %s: YS CART 供應商頁的名稱。 */
+			: sprintf( __( '目前已停用。要啟用請到「%s」頁打開。', 'ys-cart-smilepay-einvoice' ), $page );
+	}
+
+	/**
+	 * 啟用了卻不能開立時，寫在哪一欄下方。
+	 *
+	 * @param YSSmilePayInvoiceProvider|null $provider
+	 * @return array<string,string> 欄位 => 說明。
+	 */
+	private static function field_errors( $provider, bool $enabled ): array {
+		if ( ! $enabled || null === $provider || ! method_exists( $provider, 'missing_fields' ) ) {
+			return [];
+		}
+
+		$errors = array_fill_keys( array_keys( $provider->missing_fields() ), __( '還沒有填寫，目前不會用速買配開立發票。', 'ys-cart-smilepay-einvoice' ) );
+		if ( $provider->verify_key_needs_reentry() ) {
+			$errors['verify_key'] = __( '存著的驗證碼用網站目前的加密金鑰解不開，目前不會用速買配開立發票。請重新輸入驗證碼後儲存。', 'ys-cart-smilepay-einvoice' );
+		}
+
+		return $errors;
+	}
+
+	/** 供應商頁上的「已儲存、已停用」；關閉後設定頁不存在，結果要在這一頁說。 */
+	public static function render_disabled_notice(): void {
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- 只決定要不要顯示存檔結果。
+		$page = isset( $_GET['page'] ) && is_string( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : '';
+		$flag = isset( $_GET[ self::DISABLED_NOTICE_ARG ] ) && '1' === $_GET[ self::DISABLED_NOTICE_ARG ];
+		// phpcs:enable
+		if ( ! $flag || self::providers_page() !== $page || ! current_user_can( self::CAP ) ) {
+			return;
+		}
+
+		$message = __( '速買配設定已儲存，速買配已停用。', 'ys-cart-smilepay-einvoice' );
+		if ( method_exists( YSAdminNoticePartial::class, 'feedback' ) ) {
+			YSAdminNoticePartial::feedback( [ 'tone' => 'success', 'text' => $message, 'query_keys' => [ self::DISABLED_NOTICE_ARG ] ] );
+			return;
+		}
+		printf( '<div class="notice notice-success is-dismissible"><p>%s</p></div>', esc_html( $message ) );
 	}
 
 	private static function sync_provider_lifecycle( bool $enabled ): bool {

@@ -89,6 +89,7 @@ namespace {
 	function wp_safe_redirect( string $url ): void { throw new SmilePayEnvRedirect( $url ); }
 
 	require YS_SMILEPAY_DIR . 'src/YSSmilePayPlugin.php';
+	require YS_SMILEPAY_DIR . 'src/Support/YSSmilePayUpdateCutover.php';
 	require YS_SMILEPAY_DIR . 'src/Admin/YSSmilePayAdmin.php';
 
 	$pass  = 0;

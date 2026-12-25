@@ -17,7 +17,7 @@
  *   - enable_donate         ('1'/'0')  顯示捐贈選項
  *   - pos_system_id         (string)   SmilePay 後台識別來源（預設 'YSCART'）
  *
- * 啟用 toggle：option `ys_ec_smilepay_enabled` ('1'/'0')
+ * 啟用與否只看 YS CART 供應商頁的開關（YSSmilePayPlugin::is_enabled()），不看 option `ys_ec_smilepay_enabled`。
  *
  * 載具類型 mapping（ys-cart 主框架 ←→ SmilePay）：
  *   - mobile → CarrierType=3J0002 + CarrierID/CarrierID2 同值
@@ -47,6 +47,8 @@ use YangSheep\Ecommerce\Utils\YSCrypto;
 use YangSheep\SmilePayEInvoice\Api\YSSmilePayApiClient;
 use YangSheep\SmilePayEInvoice\Api\YSSmilePayApiResponse;
 use YangSheep\SmilePayEInvoice\Support\YSSmilePayErrorCodes;
+use YangSheep\SmilePayEInvoice\Support\YSSmilePayUpdateCutover;
+use YangSheep\SmilePayEInvoice\YSSmilePayPlugin;
 
 class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface, YSInvoiceExactEffectProviderInterface {
 
@@ -56,7 +58,7 @@ class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface, YSInvoice
 	/** Settings option key */
 	public const OPTION_SETTINGS = 'ys_ec_smilepay_settings';
 
-	/** Enabled toggle option key */
+	/** 1.0.10 以前另外存的一份啟用開關。現在只在更新時讀一次（YSSmilePayUpdateCutover），不再用來判斷能不能開立。 */
 	public const OPTION_ENABLED = 'ys_ec_smilepay_enabled';
 
 	/** Settings needed by the exact-effect path without ambient option reads. */
@@ -82,21 +84,24 @@ class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface, YSInvoice
 	}
 
 	/**
-	 * 是否已啟用
+	 * 是否可以開立：YS CART 供應商頁開著，而且必填都填好。
 	 *
-	 * 除了 toggle option 外，也檢查必要設定（Grvc + Verify_key）是否齊全。
-	 * 沒填的 provider 不能被 YSInvoiceRegistry::get_active() 誤選。
+	 * 沒填好的 provider 不能被 YSInvoiceRegistry::get_active() 誤選。
 	 */
 	public function is_enabled(): bool {
-		if ( '1' !== (string) get_option( self::OPTION_ENABLED, '0' ) ) {
-			return false;
-		}
+		return YSSmilePayPlugin::is_enabled() && [] === $this->missing_fields();
+	}
 
-		$settings   = $this->get_settings();
-		$grvc       = trim( (string) ( $settings['grvc'] ?? '' ) );
-		$verify_key = trim( (string) ( $settings['verify_key'] ?? '' ) );
+	/**
+	 * 還沒有填好的必填欄位；驗證碼解不開也算。
+	 *
+	 * @return array<string,string> 欄位 => 設定頁上的名稱。
+	 */
+	public function missing_fields(): array {
+		$settings = $this->get_settings();
+		$required = array_column( array_filter( $this->get_settings_fields(), static fn ( array $field ): bool => ! empty( $field['required'] ) ), 'label', 'key' );
 
-		return '' !== $grvc && '' !== $verify_key;
+		return array_filter( $required, static fn ( string $key ): bool => '' === trim( (string) ( $settings[ $key ] ?? '' ) ), ARRAY_FILTER_USE_KEY );
 	}
 
 	/**
@@ -235,6 +240,10 @@ class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface, YSInvoice
 	 * @return array{success:bool, invoice_number:string, random_code:string, raw:array, error:?string}
 	 */
 	public function issue_invoice( array $invoice_data ): array {
+		if ( YSSmilePayUpdateCutover::skips_in_cron( (int) ( $invoice_data['order_id'] ?? 0 ) ) ) {
+			return YSSmilePayUpdateCutover::not_sent();
+		}
+
 		$client = $this->build_client();
 		if ( null === $client ) {
 			return [
@@ -291,6 +300,16 @@ class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface, YSInvoice
 			|| ! hash_equals( self::ID, (string) ( $pending->provider ?? '' ) )
 			|| 'pending' !== (string) ( $pending->status ?? '' ) ) {
 			return $this->exact_not_attempted();
+		}
+		$before_update = $this->exact_paid_before_update( $db, $session_fence, $tables, $order_id );
+		if ( null === $before_update ) {
+			return $this->exact_not_attempted();
+		}
+		if ( $before_update ) {
+			return [
+				'dispatch_outcome' => YSInvoiceExactEffectProviderInterface::DISPATCH_CONFIRMED,
+				'result' => YSSmilePayUpdateCutover::not_sent(),
+			];
 		}
 		try {
 			$payload = $this->build_payload( $invoice_data, $config['settings'], $pending_id );
@@ -1075,6 +1094,30 @@ class YSSmilePayInvoiceProvider implements YSInvoiceProviderInterface, YSInvoice
 			'raw'            => $response->to_array(),
 			'error'          => YSSmilePayErrorCodes::translate( $response->status(), $response->desc() ),
 		];
+	}
+
+	/**
+	 * 訂單是不是在更新外掛之前就付款（自動開立要跳過）；讀不到資料時回 null。
+	 *
+	 * @param array{options:string,invoices:string} $tables
+	 */
+	private function exact_paid_before_update( object $db, array $session_fence, array $tables, int $order_id ): ?bool {
+		$since = $this->exact_effect_read_one(
+			$db, $session_fence, $tables['options'], [ 'option_name' => YSSmilePayUpdateCutover::OPTION_SINCE ]
+		);
+		if ( ! is_object( $since ) ) {
+			return null;
+		}
+		if ( (int) ( $since->option_value ?? 0 ) <= 0 ) {
+			return false;
+		}
+		$orders = $session_fence['domain_tables']['orders'] ?? null;
+		if ( $session_fence['table_prefix'] . YS_ECOMMERCE_TABLE_PREFIX . 'orders' !== $orders ) {
+			return null;
+		}
+		$order = $this->exact_effect_read_one( $db, $session_fence, $orders, [ 'id' => $order_id ] );
+
+		return is_object( $order ) ? YSSmilePayUpdateCutover::paid_before( $order, (int) $since->option_value ) : null;
 	}
 
 	/** @return array{options:string,invoices:string}|false */

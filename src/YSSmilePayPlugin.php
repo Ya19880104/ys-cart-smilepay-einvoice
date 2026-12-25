@@ -20,7 +20,11 @@ namespace YangSheep\SmilePayEInvoice;
 
 defined( 'ABSPATH' ) || exit;
 
+use YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState;
+use YangSheep\SmilePayEInvoice\Admin\YSSmilePayAdmin;
+use YangSheep\SmilePayEInvoice\Admin\YSSmilePayNotices;
 use YangSheep\SmilePayEInvoice\Providers\YSSmilePayInvoiceProvider;
+use YangSheep\SmilePayEInvoice\Support\YSSmilePayUpdateCutover;
 
 final class YSSmilePayPlugin {
 
@@ -51,6 +55,7 @@ final class YSSmilePayPlugin {
 			'ys_ec_register_invoice_providers',
 			[ $this, 'register_provider' ]
 		);
+		add_action( 'ys_ec_invoice_failed', [ YSSmilePayUpdateCutover::class, 'drop_unsent_invoice' ], 10, 3 );
 
 		// ADR-053 §4.2 強制：列印 URL 走 server-side proxy 前，
 		// YSInvoiceStorefrontController::is_allowed_invoice_file_url() 會 host allowlist 驗證；
@@ -78,8 +83,13 @@ final class YSSmilePayPlugin {
 				[ '\YangSheep\SmilePayEInvoice\Admin\YSSmilePayAdmin', 'handle_test_connection' ]
 			);
 
-			// 驗證碼無法解密（搬站 / 安全金鑰變動）時，後台引導重新輸入。
+			// 啟用了卻不能開立（驗證碼解不開、必填空白）時，後台寫出原因。
 			add_action( 'admin_notices', [ $this, 'maybe_render_verify_key_notice' ] );
+			add_action( 'admin_notices', [ YSSmilePayAdmin::class, 'render_disabled_notice' ] );
+			// 較早的 YS CART 把發票供應商和金物流放在同一頁。
+			add_filter( 'ys_ec_invoice_providers', [ YSSmilePayNotices::class, 'describe_turned_off' ] );
+			add_filter( 'ys_ec_providers', [ YSSmilePayNotices::class, 'describe_turned_off' ] );
+			add_action( 'ys_ec_admin_order_detail_main_after_amounts', [ YSSmilePayNotices::class, 'render_order_note' ], 10, 2 );
 		}
 
 		add_action( 'admin_footer', [ $this, 'render_admin_order_invoice_print_links' ] );
@@ -99,6 +109,8 @@ final class YSSmilePayPlugin {
 	/**
 	 * 後台提示：smilepay 已啟用但 verify_key 無法使用時，明確引導輸入 / 重新輸入。
 	 *
+	 * 有原位一行字的 YS CART 在總覽、發票設定、發票供應商頁各寫一行（YSSmilePayNotices）；以下是沒有的版本用的提示框。
+	 *
 	 * 兩種情形（皆營收影響、無法開立發票，用 error 級）：
 	 *   - 解不開（搬站 / SECURE_AUTH_KEY 等安全金鑰變動）→ 提示「重新輸入」。
 	 *   - 缺失（未設定，或前述狀態被空白儲存清掉 = v1.0.6 修補的缺口）→ 提示「輸入」。
@@ -111,7 +123,12 @@ final class YSSmilePayPlugin {
 			return;
 		}
 
-		if ( '1' !== (string) get_option( 'ys_ec_smilepay_enabled', '0' ) ) {
+		if ( YSSmilePayNotices::has_line() ) {
+			YSSmilePayNotices::render_page_notice();
+			return;
+		}
+
+		if ( ! self::is_enabled() ) {
 			return;
 		}
 
@@ -190,7 +207,7 @@ final class YSSmilePayPlugin {
 	 * @return array<string, mixed>
 	 */
 	public function register_provider(): void {
-		if ( ! $this->is_invoice_enabled() ) {
+		if ( ! YSSmilePayUpdateCutover::settle( $this->is_invoice_enabled() ) || ! $this->is_invoice_enabled() ) {
 			return;
 		}
 
@@ -356,6 +373,15 @@ final class YSSmilePayPlugin {
 		<?php
 	}
 
+	/** 速買配有沒有啟用。只看 YS CART 的供應商開關，和電子發票供應商頁顯示的相同；設定頁的開關也存在那裡。 */
+	public static function is_enabled(): bool {
+		if ( class_exists( YSProviderLifecycleState::class ) ) {
+			return YSProviderLifecycleState::is_provider_enabled( 'ys_smilepay', self::manifest() );
+		}
+
+		return '1' === (string) get_option( YSSmilePayAdmin::OPTION_ENABLED, '0' );
+	}
+
 	private function is_invoice_enabled(): bool {
 		if ( class_exists( '\YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState' ) ) {
 			return \YangSheep\Ecommerce\Core\Provider\YSProviderLifecycleState::is_method_enabled(
@@ -372,6 +398,6 @@ final class YSSmilePayPlugin {
 	 * 取得外掛版本（給其他子系統參照）
 	 */
 	public function get_version(): string {
-		return defined( 'YS_SMILEPAY_VERSION' ) ? YS_SMILEPAY_VERSION : '1.0.1';
+		return defined( 'YS_SMILEPAY_VERSION' ) ? YS_SMILEPAY_VERSION : '1.0.11';
 	}
 }

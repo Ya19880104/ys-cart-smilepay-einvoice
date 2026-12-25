@@ -15,6 +15,8 @@ defined( 'ABSPATH' ) || exit;
 /** @var array<int, array<string, mixed>> $fields */
 /** @var array<string, mixed>             $settings */
 /** @var bool                             $enabled */
+/** @var string                           $enabled_hint */
+/** @var array<string,string>             $field_errors */
 /** @var array{type:string,message:string}|null $notice */
 
 $admin_class = \YangSheep\SmilePayEInvoice\Admin\YSSmilePayAdmin::class;
@@ -48,7 +50,7 @@ $field_groups = [
 	],
 ];
 
-$render_field = static function ( array $field ) use ( $settings ): void {
+$render_field = static function ( array $field ) use ( $settings, $field_errors ): void {
 	$key      = (string) ( $field['key'] ?? '' );
 	if ( '' === $key ) {
 		return;
@@ -127,6 +129,9 @@ $render_field = static function ( array $field ) use ( $settings ): void {
 		<?php if ( '' !== $desc ) : ?>
 			<p class="description ysca-field__hint"><?php echo esc_html( $desc ); ?></p>
 		<?php endif; ?>
+		<?php if ( isset( $field_errors[ $key ] ) ) : ?>
+			<p class="ysca-field__error" role="alert"><?php echo esc_html( $field_errors[ $key ] ); ?></p>
+		<?php endif; ?>
 	</div>
 	<?php
 };
@@ -198,9 +203,7 @@ $render_environment = static function ( array $field ) use ( $settings ): void {
 				<h2 id="ys-ec-smilepay-settings-heading" class="ysca-section__title">
 					<?php esc_html_e( '速買配電子發票', 'ys-cart-smilepay-einvoice' ); ?>
 				</h2>
-				<p class="description">
-					<?php esc_html_e( '啟用後，速買配會出現在 YS CART 電子發票供應商清單；未啟用或憑證不完整時，不會成為可用發票供應商。', 'ys-cart-smilepay-einvoice' ); ?>
-				</p>
+				<p class="description" id="ys-ec-smilepay-enabled-hint"><?php echo esc_html( $enabled_hint ); ?></p>
 			</div>
 			<div>
 				<label class="ysca-switch-label ysca-switch-label--trailing" for="ys-ec-smilepay-enabled">
@@ -210,6 +213,7 @@ $render_environment = static function ( array $field ) use ( $settings ): void {
 							type="checkbox"
 							name="<?php echo esc_attr( $admin_class::OPTION_ENABLED ); ?>"
 							id="ys-ec-smilepay-enabled"
+							aria-describedby="ys-ec-smilepay-enabled-hint"
 							value="1"
 							<?php checked( $enabled ); ?>
 						>

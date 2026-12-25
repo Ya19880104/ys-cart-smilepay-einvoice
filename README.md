@@ -2,7 +2,7 @@
 
 > 速買配（SmilePay / 訊航科技）電子發票整合，作為 YS CART 主外掛的 invoice provider。
 
-**v1.0.10 | Bundled YS Plugin Hub Client 2.0.7**
+**v1.0.11 | Bundled YS Plugin Hub Client 2.0.7**
 
 ## 簡介
 
@@ -35,6 +35,8 @@
 2. 後台「外掛」啟用
 
 ## 設定
+
+先在 YS CART 後台的「電子發票供應商」頁（較舊的版本叫「供應商管理」）啟用速買配。設定頁上方的開關和那一頁是同一個。
 
 啟用後到「**電子發票** → **速買配 SmilePay**」設定頁，填入：
 

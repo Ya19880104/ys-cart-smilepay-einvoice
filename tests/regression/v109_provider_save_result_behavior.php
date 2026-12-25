@@ -50,6 +50,12 @@ namespace {
 			return null === $option ? null : (object) [ 'setting_value' => $option ];
 		}
 
+		/** Core 3.0.5.1+ reads the row back after a compare-and-swap; a lost swap finds bytes written by someone else. */
+		public function get_var( array $prepared ): ?string {
+			$option = get_option( $prepared[1], null );
+			return null === $option ? null : $option . ( 'ys_methods_invoice_state' === $prepared[1] && $GLOBALS['smilepay_test_conflict'] ? ' ' : '' );
+		}
+
 		public function query( array $prepared ): int {
 			[, $value, $name, $before] = $prepared;
 			if ( 'ys_methods_invoice_state' === $name && $GLOBALS['smilepay_test_conflict'] ) {
@@ -113,6 +119,7 @@ namespace {
 		}
 	}
 	require YS_SMILEPAY_DIR . 'src/YSSmilePayPlugin.php';
+	require YS_SMILEPAY_DIR . 'src/Support/YSSmilePayUpdateCutover.php';
 	require YS_SMILEPAY_DIR . 'src/Admin/YSSmilePayAdmin.php';
 
 	$pass = 0;
@@ -174,7 +181,7 @@ namespace {
 				&& '0' === get_option( 'ys_provider_ys_smilepay_enabled' )
 				&& '0' === get_option( YSSmilePayAdmin::OPTION_ENABLED ) );
 			if ( $flags[0] ) {
-				$check( 'core exhausted the CAS retry budget', 2 === $GLOBALS['wpdb']->conflicts );
+				$check( 'core retried the CAS before giving up', $GLOBALS['wpdb']->conflicts >= 2 );
 			}
 		}
 	} elseif ( 'void' === $shape ) {

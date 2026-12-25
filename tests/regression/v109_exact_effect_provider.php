@@ -66,6 +66,7 @@ namespace {
 	require dirname(__DIR__, 2) . '/src/Api/YSSmilePayApiResponse.php';
 	require dirname(__DIR__, 2) . '/src/Api/YSSmilePayApiClient.php';
 	require dirname(__DIR__, 2) . '/src/Support/YSSmilePayErrorCodes.php';
+	require dirname(__DIR__, 2) . '/src/Support/YSSmilePayUpdateCutover.php';
 	require dirname(__DIR__, 2) . '/src/Providers/YSSmilePayInvoiceProvider.php';
 
 	use YangSheep\Ecommerce\Invoice\YSInvoiceExactEffectProviderInterface;
